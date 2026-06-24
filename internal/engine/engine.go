@@ -39,16 +39,17 @@ func worker(ctx context.Context, fc *client.FuzzClient, jobs <-chan FuzzJob, res
 			continue
 		}
 
-		resp, err := fc.DoRequest(ctx, req)
-		if err != nil {
-			continue
-		}
-
+		// 헤더는 반드시 DoRequest 호출 전에 설정해야 실제 요청에 포함됨
 		if header != "" {
 			parts := strings.SplitN(header, ":", 2)
 			if len(parts) == 2 {
 				req.Header.Set(strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]))
 			}
+		}
+
+		resp, err := fc.DoRequest(ctx, req)
+		if err != nil {
+			continue
 		}
 
 		body, _ := io.ReadAll(resp.Body)

@@ -30,8 +30,8 @@ func GenerateJSONReport(vulns []engine.Vulnerability, filepath string) error {
 		return err
 	}
 
-	// 3. 파일로 저장 (파일 권한 0644: 소유자 읽기/쓰기, 그 외 읽기)
-	err = os.WriteFile(filepath, jsonData, 0644)
+	// 3. 파일로 저장 (파일 권한 0600: 소유자만 읽기/쓰기 — 민감 정보 보호)
+	err = os.WriteFile(filepath, jsonData, 0600)
 	if err != nil {
 		return err
 	}

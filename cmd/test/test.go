@@ -36,7 +36,7 @@ func main() {
 	}))
 	defer targetServer.Close()
 
-	fc := client.NewFuzzClient(30, 5*time.Second)
+	fc := client.NewFuzzClient(30, 5*time.Second, false)
 
 	fmt.Printf("🚀 공격 대상: %s\n", targetServer.URL)
 	fmt.Println("공격 시작...")

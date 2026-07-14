@@ -19,11 +19,11 @@ func main() {
 		log.Fatalf("페이로드 로드 실패: %v", err)
 	}
 
-	// [테스트용] 가짜 타겟 서버 수정 (특정 페이로드에 취약하게 만듦)
+	// [테스트용] 가짜 타겟 서버 (특정 페이로드에 취약하게 만듦)
 	targetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
 
-		// 취약점 시뮬레이션: payload에 싱글쿼터(')가 들어가면 서버 에러 발생
+		// 취약점 시뮬레이션: 정상값(123)이 아니면서 길이가 길면 서버 에러 발생
 		if id != "123" && len(id) > 3 {
 			w.WriteHeader(http.StatusInternalServerError)
 			w.Write([]byte("Database syntax error near 'OR'"))
@@ -41,18 +41,21 @@ func main() {
 	fmt.Printf("🚀 공격 대상: %s\n", targetServer.URL)
 	fmt.Println("공격 시작...")
 
-	results := engine.RunFuzzer(context.Background(), targetServer.URL, "id", payloads, 10, fc, "")
+	target := engine.Target{URL: targetServer.URL, Param: "id", Method: "GET"}
+	results := engine.RunFuzzer(context.Background(), target, payloads, 10, fc)
 
-	// [새로 추가된 로직] 분석기(Analyzer)를 통한 결과 필터링
 	fmt.Println("\n🔍 응답 결과 분석 중...")
 
-	// 정상 요청의 길이를 34바이트(가짜 서버 정상 응답 기준)로 가정
-	baselineLength := 34
+	// 정상 응답 길이("Normal User Data (Length Baseline)")를 baseline으로 사용
+	baselineLength := len("Normal User Data (Length Baseline)")
 	var vulns []engine.Vulnerability
 
 	for _, res := range results {
-		// Analyzer 호출
-		if vuln := engine.AnalyzeResult(res, baselineLength); vuln != nil {
+		if res.IsError() {
+			fmt.Printf("⚠️  요청 실패: %s\n", res.Err)
+			continue
+		}
+		if vuln := engine.AnalyzeResult(res, baselineLength, engine.DefaultLengthThreshold); vuln != nil {
 			vulns = append(vulns, *vuln)
 		}
 	}

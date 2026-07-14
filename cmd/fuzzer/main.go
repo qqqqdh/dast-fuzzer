@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"dast-fuzzer/internal/client"
@@ -19,8 +21,33 @@ import (
 	"dast-fuzzer/internal/report"
 )
 
+// headerFlags는 -H 플래그를 여러 번 지정할 수 있게 해주는 커스텀 flag.Value입니다.
+type headerFlags []string
+
+func (h *headerFlags) String() string { return strings.Join(*h, ", ") }
+func (h *headerFlags) Set(v string) error {
+	*h = append(*h, v)
+	return nil
+}
+
+// parseHeaders는 "Key: Value" 형식의 문자열 목록을 맵으로 변환합니다.
+func parseHeaders(raw []string) (map[string]string, error) {
+	headers := make(map[string]string, len(raw))
+	for _, h := range raw {
+		parts := strings.SplitN(h, ":", 2)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("잘못된 헤더 형식: %q ('Key: Value' 형식이어야 함)", h)
+		}
+		key := strings.TrimSpace(parts[0])
+		if key == "" {
+			return nil, fmt.Errorf("헤더 이름이 비어 있습니다: %q", h)
+		}
+		headers[key] = strings.TrimSpace(parts[1])
+	}
+	return headers, nil
+}
+
 // validateTargetURL checks that the target URL uses http/https and is not a blocked host.
-// If allowedHost is non-empty, only that host is permitted.
 func validateTargetURL(rawURL, allowedHost string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -57,24 +84,25 @@ func sanitizeOutPath(outPath string) (string, error) {
 		return clean, nil
 	}
 
-	if strings.HasPrefix(clean, "..") {
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
 		return "", fmt.Errorf("경로 트래버설 감지: %q", outPath)
 	}
 
 	return clean, nil
 }
 
-func measureBaseline(ctx context.Context, targetURL string, fc *client.FuzzClient, header string) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", targetURL, nil)
+func measureBaseline(ctx context.Context, targetURL, method, body string, fc *client.FuzzClient, headers map[string]string) (int, error) {
+	var reader io.Reader
+	if method != http.MethodGet && body != "" {
+		reader = strings.NewReader(body)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, reader)
 	if err != nil {
 		return 0, err
 	}
-
-	if header != "" {
-		parts := strings.SplitN(header, ":", 2)
-		if len(parts) == 2 {
-			req.Header.Set(strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]))
-		}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 
 	resp, err := fc.DoRequest(ctx, req)
@@ -83,25 +111,31 @@ func measureBaseline(ctx context.Context, targetURL string, fc *client.FuzzClien
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return 0, err
 	}
 
-	return len(body), nil
+	return len(b), nil
 }
 
 func main() {
 	// 1. CLI flags
 	targetURL := flag.String("url", "", "타겟 URL (필수) (예: http://example.com/api)")
-	targetParam := flag.String("param", "id", "페이로드를 주입할 파라미터 이름")
+	targetParam := flag.String("param", "id", "페이로드를 주입할 GET 파라미터 이름")
+	method := flag.String("X", "GET", "HTTP 메서드 (GET, POST, PUT ...)")
+	bodyData := flag.String("d", "", "POST/PUT 바디 데이터 (페이로드 주입 위치에 FUZZ 키워드 사용)")
 	payloadFile := flag.String("payloads", "payloads/sqli.txt", "페이로드 텍스트 파일 경로")
 	numWorkers := flag.Int("workers", 10, "동시 실행할 워커(고루틴) 수")
 	tps := flag.Int("tps", 30, "초당 최대 요청 수 (Rate Limit)")
+	timeout := flag.Duration("timeout", 5*time.Second, "요청당 타임아웃 (예: 5s, 10s)")
+	threshold := flag.Float64("threshold", engine.DefaultLengthThreshold, "Boolean-based 길이 편차 비율 (0.3 = 30%)")
 	outFile := flag.String("out", "scan_report.json", "결과를 저장할 JSON 파일 경로")
-	headerFlag := flag.String("H", "", "커스텀 HTTP 헤더 (예: 'Authorization: Bearer <token>')")
 	allowedHost := flag.String("allow-host", "", "허용할 호스트명 (예: example.com). 미지정 시 모든 호스트 허용")
 	insecure := flag.Bool("insecure", false, "TLS 인증서 검증 건너뜀 (자체 서명 인증서 테스트용, 주의 필요)")
+
+	var headerList headerFlags
+	flag.Var(&headerList, "H", "커스텀 HTTP 헤더 (여러 번 사용 가능, 예: 'Authorization: Bearer <token>')")
 
 	// 2. Parse
 	flag.Parse()
@@ -125,11 +159,27 @@ func main() {
 		log.Fatalf("[ERROR] 리포트 경로 오류: %v", err)
 	}
 
+	// 6. Header parsing
+	headers, err := parseHeaders(headerList)
+	if err != nil {
+		log.Fatalf("[ERROR] 헤더 파싱 실패: %v", err)
+	}
+
+	httpMethod := strings.ToUpper(*method)
+	if httpMethod != http.MethodGet && *bodyData != "" && !payload.HasFuzzKeyword(*bodyData) {
+		fmt.Println("[!] 경고: 바디(-d)에 FUZZ 키워드가 없어 페이로드가 주입되지 않습니다.")
+	}
+
 	fmt.Println("==================================================")
 	fmt.Println("[*] 병렬 웹 취약점 스캐너 (DAST Lite) 가동 준비 완료")
 	fmt.Println("==================================================")
 	fmt.Printf("[*] 타겟 URL    : %s\n", *targetURL)
-	fmt.Printf("[*] 타겟 파라미터: %s\n", *targetParam)
+	fmt.Printf("[*] 메서드      : %s\n", httpMethod)
+	if httpMethod == http.MethodGet {
+		fmt.Printf("[*] 타겟 파라미터: %s\n", *targetParam)
+	} else {
+		fmt.Printf("[*] 바디 템플릿 : %s\n", *bodyData)
+	}
 	fmt.Printf("[*] 워커 수     : %d\n", *numWorkers)
 	fmt.Printf("[*] 초당 제한   : %d TPS\n", *tps)
 	fmt.Printf("[*] 리포트 파일 : %s\n", safeOutFile)
@@ -138,43 +188,72 @@ func main() {
 	}
 	fmt.Println("--------------------------------------------------")
 
-	// 6. Load payloads
+	// 7. Load payloads
 	payloads, err := payload.LoadPayloads(*payloadFile)
 	if err != nil {
 		log.Fatalf("[ERROR] 페이로드 로드 실패 (%s): %v", *payloadFile, err)
 	}
+	if len(payloads) == 0 {
+		log.Fatalf("[ERROR] 페이로드 파일이 비어 있습니다: %s", *payloadFile)
+	}
 	fmt.Printf("[OK] 총 %d개의 페이로드 장전 완료.\n\n", len(payloads))
 
-	// 7. Init engine and measure baseline
-	fc := client.NewFuzzClient(*tps, 5*time.Second, *insecure)
-	ctx := context.Background()
+	// 8. Init client + graceful shutdown context (Ctrl+C, SIGTERM)
+	fc := client.NewFuzzClient(*tps, *timeout, *insecure)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
+	// 9. Baseline
 	fmt.Println("[*] 타겟 서버 BASELINE(정상 응답 길이) 측정 중...")
-	baselineLength, err := measureBaseline(ctx, *targetURL, fc, *headerFlag)
+	baselineBody := ""
+	if httpMethod != http.MethodGet {
+		baselineBody = payload.InjectBody(*bodyData, "") // FUZZ 제거된 정상 바디
+	}
+	baselineLength, err := measureBaseline(ctx, *targetURL, httpMethod, baselineBody, fc, headers)
 	if err != nil {
 		log.Fatalf("[ERROR] BASELINE 측정 실패: %v", err)
 	}
 	fmt.Printf("[OK] BASELINE 측정 완료: %d 바이트\n", baselineLength)
 
+	// 10. Scan
 	startTime := time.Now()
-	fmt.Println("[*] 스캔을 시작합니다...")
-	results := engine.RunFuzzer(ctx, *targetURL, *targetParam, payloads, *numWorkers, fc, *headerFlag)
+	fmt.Println("[*] 스캔을 시작합니다... (중단하려면 Ctrl+C)")
+	target := engine.Target{
+		URL:          *targetURL,
+		Param:        *targetParam,
+		Method:       httpMethod,
+		BodyTemplate: *bodyData,
+		ContentType:  "application/json",
+		Headers:      headers,
+	}
+	results := engine.RunFuzzer(ctx, target, payloads, *numWorkers, fc)
 
-	// 8. Analyze
+	// 11. Analyze
 	fmt.Println("[*] 응답 결과 분석 중...")
 	var vulns []engine.Vulnerability
+	errorCount := 0
 	for _, res := range results {
-		if vuln := engine.AnalyzeResult(res, baselineLength); vuln != nil {
+		if res.IsError() {
+			errorCount++
+			continue
+		}
+		if vuln := engine.AnalyzeResult(res, baselineLength, *threshold); vuln != nil {
 			vulns = append(vulns, *vuln)
 		}
 	}
 
-	// 9. Report
+	if errorCount > 0 {
+		fmt.Printf("[!] 요청 %d건이 실패했습니다 (타임아웃/연결오류/리다이렉트 차단 등). 결과가 누락됐을 수 있습니다.\n", errorCount)
+	}
+	if ctx.Err() != nil {
+		fmt.Println("[!] 스캔이 사용자 요청으로 중단되었습니다. 부분 결과만 표시됩니다.")
+	}
+
+	// 12. Report
 	fmt.Printf("\n[!] %d 개의 취약점(에러 시그니처)이 발견되었습니다!\n", len(vulns))
 	if len(vulns) > 0 {
-		err = report.GenerateJSONReport(vulns, safeOutFile)
-		if err != nil {
-			log.Fatalf("[ERROR] 리포트 생성 실패: %v\n", err)
+		if err := report.GenerateJSONReport(vulns, safeOutFile); err != nil {
+			log.Fatalf("[ERROR] 리포트 생성 실패: %v", err)
 		}
 		fmt.Printf("[OK] 상세 스캔 리포트가 저장되었습니다: %s\n", safeOutFile)
 	}

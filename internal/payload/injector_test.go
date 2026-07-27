@@ -113,3 +113,18 @@ func TestLoadPayloadsWithComments(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadPayloadsPathTraversal(t *testing.T) {
+	badPaths := []string{
+		"../secret.txt",
+		"../../etc/passwd",
+		"payloads/../../etc/passwd",
+	}
+
+	for _, path := range badPaths {
+		_, err := LoadPayloads(path)
+		if err == nil {
+			t.Errorf("Path Traversal 경로 %q에 대해 에러가 발생하지 않음", path)
+		}
+	}
+}

@@ -3,8 +3,10 @@ package payload
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -13,8 +15,14 @@ const FuzzKeyword = "FUZZ"
 
 // LoadPayloads는 지정한 경로에서 페이로드 텍스트를 한 줄씩 읽어옵니다.
 // 주석(#, //로 시작) 또는 공백 줄은 스킵합니다.
-func LoadPayloads(filepath string) ([]string, error) {
-	file, err := os.Open(filepath)
+// 경로 트래버설(상위 디렉토리 탈출) 시도를 검증하여 차단합니다.
+func LoadPayloads(filepathStr string) ([]string, error) {
+	cleanPath := filepath.Clean(filepathStr)
+	if cleanPath == ".." || strings.HasPrefix(cleanPath, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("경로 트래버설 감지: %q (상위 디렉토리 접근 제한)", filepathStr)
+	}
+
+	file, err := os.Open(cleanPath)
 	if err != nil {
 		return nil, err
 	}

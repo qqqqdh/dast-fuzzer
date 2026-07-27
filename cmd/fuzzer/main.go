@@ -93,8 +93,8 @@ func validateTargetURL(rawURL, allowedHost string, allowPrivate bool) error {
 	return nil
 }
 
-// sanitizeOutPath prevents path traversal in the report output path.
-func sanitizeOutPath(outPath string) (string, error) {
+// sanitizePath prevents path traversal in input/output paths.
+func sanitizePath(path string) (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", fmt.Errorf("현재 작업 디렉토리 조회 실패: %w", err)
@@ -104,9 +104,9 @@ func sanitizeOutPath(outPath string) (string, error) {
 		return "", fmt.Errorf("현재 작업 디렉토리 절대경로 변환 실패: %w", err)
 	}
 
-	targetAbs, err := filepath.Abs(outPath)
+	targetAbs, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("출력 경로 절대경로 변환 실패: %w", err)
+		return "", fmt.Errorf("경로 절대경로 변환 실패: %w", err)
 	}
 
 	// 상대 경로 해석을 통해 작업 디렉토리 하위로 가둬둡니다.
@@ -116,10 +116,14 @@ func sanitizeOutPath(outPath string) (string, error) {
 	}
 
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("경로 트래버설 감지: %q (작업 디렉토리 외부 출력 제한)", outPath)
+		return "", fmt.Errorf("경로 트래버설 감지: %q (작업 디렉토리 외부 접근 제한)", path)
 	}
 
 	return targetAbs, nil
+}
+
+func sanitizeOutPath(outPath string) (string, error) {
+	return sanitizePath(outPath)
 }
 
 func measureBaseline(ctx context.Context, targetURL, method, body string, fc *client.FuzzClient, headers map[string]string) (int, error) {
@@ -221,7 +225,11 @@ func main() {
 	fmt.Println("--------------------------------------------------")
 
 	// 7. Load payloads
-	payloads, err := payload.LoadPayloads(*payloadFile)
+	safePayloadFile, err := sanitizePath(*payloadFile)
+	if err != nil {
+		log.Fatalf("[ERROR] 페이로드 경로 오류: %v", err)
+	}
+	payloads, err := payload.LoadPayloads(safePayloadFile)
 	if err != nil {
 		log.Fatalf("[ERROR] 페이로드 로드 실패 (%s): %v", *payloadFile, err)
 	}

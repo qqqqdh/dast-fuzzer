@@ -79,9 +79,19 @@ func worker(ctx context.Context, fc *client.FuzzClient, jobs <-chan FuzzJob, res
 			continue
 		}
 
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
 		resp.Body.Close()
 		reqDuration := time.Since(reqStartTime)
+
+		if err != nil {
+			results <- FuzzResult{
+				Payload:      job.Payload,
+				InjectedURL:  job.URL,
+				Err:          "응답 바디 읽기 실패: " + err.Error(),
+				ResponseTime: reqDuration,
+			}
+			continue
+		}
 
 		results <- FuzzResult{
 			Payload:      job.Payload,

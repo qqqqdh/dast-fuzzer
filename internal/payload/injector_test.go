@@ -1,6 +1,10 @@
 package payload
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestInjectQueryParam(t *testing.T) {
 	tests := []struct {
@@ -50,11 +54,62 @@ func TestInjectBody(t *testing.T) {
 	}
 }
 
+func TestInjectBodyJSONSafe(t *testing.T) {
+	// JSON 템플릿에 쌍따옴표가 들어간 페이로드를 주입했을 때 이스케이프 여부 확인
+	got := InjectBody(`{"data":"FUZZ"}`, `admin" --`)
+	want := `{"data":"admin\" --"}`
+	if got != want {
+		t.Errorf("JSON-safe 이스케이프 실패: got %q, want %q", got, want)
+	}
+
+	// 일반 텍스트 템플릿일 때는 이스케이프 처리가 되지 않아야 함
+	gotPlain := InjectBody(`data=FUZZ`, `admin" --`)
+	wantPlain := `data=admin" --`
+	if gotPlain != wantPlain {
+		t.Errorf("일반 템플릿에서 이스케이프 방지 실패: got %q, want %q", gotPlain, wantPlain)
+	}
+}
+
 func TestHasFuzzKeyword(t *testing.T) {
 	if !HasFuzzKeyword(`{"a":"FUZZ"}`) {
 		t.Error("FUZZ가 있는데 false 반환")
 	}
 	if HasFuzzKeyword(`{"a":"b"}`) {
 		t.Error("FUZZ가 없는데 true 반환")
+	}
+}
+
+func TestLoadPayloadsWithComments(t *testing.T) {
+	// 임시 주석 포함 페이로드 파일 생성
+	dir := t.TempDir()
+	tmpFile := filepath.Join(dir, "test_sqli.txt")
+	content := `# SQL Injection payloads
+' OR 1=1--
+   
+// Another comment
+" OR "a"="a
+`
+	if err := os.WriteFile(tmpFile, []byte(content), 0644); err != nil {
+		t.Fatalf("임시 파일 작성 실패: %v", err)
+	}
+
+	payloads, err := LoadPayloads(tmpFile)
+	if err != nil {
+		t.Fatalf("LoadPayloads 실패: %v", err)
+	}
+
+	expected := []string{
+		"' OR 1=1--",
+		"\" OR \"a\"=\"a",
+	}
+
+	if len(payloads) != len(expected) {
+		t.Fatalf("로드된 페이로드 개수 다름: got %d, want %d", len(payloads), len(expected))
+	}
+
+	for i, v := range expected {
+		if payloads[i] != v {
+			t.Errorf("페이로드 불일치 [%d]: got %q, want %q", i, payloads[i], v)
+		}
 	}
 }

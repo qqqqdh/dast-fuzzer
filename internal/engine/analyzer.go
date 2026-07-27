@@ -2,6 +2,7 @@ package engine
 
 import (
 	"strings"
+	"time"
 )
 
 // DefaultLengthThreshold는 Boolean-based 탐지 시 정상 대비 허용 길이 편차 비율입니다.
@@ -32,7 +33,23 @@ var errorSignatures = []string{
 // AnalyzeResult는 단일 응답을 분석해 취약점 의심 여부를 반환합니다.
 // threshold는 Boolean-based 길이 편차 비율이며, 0 이하이면 기본값을 사용합니다.
 func AnalyzeResult(res FuzzResult, baselineLength int, threshold float64) *Vulnerability {
-	// 요청 자체가 실패한 결과는 취약점으로 판단하지 않습니다.
+	// 1. Time-based 탐지: 타임아웃 오류가 나거나 실제 응답 속도가 4초 이상인 경우 탐지
+	isTimeoutErr := res.IsError() && (strings.Contains(strings.ToLower(res.Err), "timeout") || strings.Contains(strings.ToLower(res.Err), "deadline exceeded"))
+	if res.ResponseTime >= 4*time.Second || isTimeoutErr {
+		evidence := "요청 지연 또는 타임아웃 발생 (소요 시간: " + res.ResponseTime.String()
+		if res.Err != "" {
+			evidence += ", 에러: " + res.Err
+		}
+		evidence += ")"
+		return &Vulnerability{
+			Type:        "Time-based (Sleep Delay)",
+			Payload:     res.Payload,
+			InjectedURL: res.InjectedURL,
+			Evidence:    evidence,
+		}
+	}
+
+	// 2. 일반적인 요청 실패는 취약점으로 간주하지 않음
 	if res.IsError() {
 		return nil
 	}
@@ -41,7 +58,7 @@ func AnalyzeResult(res FuzzResult, baselineLength int, threshold float64) *Vulne
 		threshold = DefaultLengthThreshold
 	}
 
-	// DB 에러 시그니처가 가장 신뢰도 높은 근거이므로 먼저 검사합니다.
+	// 3. DB 에러 시그니처가 가장 신뢰도 높은 근거이므로 검사
 	lowerBody := strings.ToLower(res.Body)
 	for _, sig := range errorSignatures {
 		if strings.Contains(lowerBody, sig) {
@@ -54,6 +71,7 @@ func AnalyzeResult(res FuzzResult, baselineLength int, threshold float64) *Vulne
 		}
 	}
 
+	// 4. Status 500 에러 검사
 	if res.StatusCode == 500 {
 		return &Vulnerability{
 			Type:        "Error-based (Status 500)",
@@ -63,7 +81,8 @@ func AnalyzeResult(res FuzzResult, baselineLength int, threshold float64) *Vulne
 		}
 	}
 
-	if baselineLength > 0 {
+	// 5. Boolean-based 길이 검사 (정상 응답 상태코드 2xx 범위에서만 검사하여 오탐 최소화)
+	if baselineLength > 0 && res.StatusCode >= 200 && res.StatusCode < 300 {
 		diff := res.BodyLength - baselineLength
 		if diff < 0 {
 			diff = -diff

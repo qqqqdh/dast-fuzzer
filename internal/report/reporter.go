@@ -3,6 +3,7 @@ package report
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"time"
 
 	"dast-fuzzer/internal/engine"
@@ -16,7 +17,7 @@ type ScanReport struct {
 }
 
 // GenerateJSONReport는 수집된 취약점 배열을 받아 예쁜 포맷의 JSON 파일로 저장합니다.
-func GenerateJSONReport(vulns []engine.Vulnerability, filepath string) error {
+func GenerateJSONReport(vulns []engine.Vulnerability, path string) error {
 	// 1. 리포트 구조체 초기화
 	report := ScanReport{
 		ScanTime:        time.Now(),
@@ -30,8 +31,14 @@ func GenerateJSONReport(vulns []engine.Vulnerability, filepath string) error {
 		return err
 	}
 
-	// 3. 파일로 저장 (파일 권한 0600: 소유자만 읽기/쓰기 — 민감 정보 보호)
-	err = os.WriteFile(filepath, jsonData, 0600)
+	// 3. 상위 디렉토리가 존재하지 않는 경우 자동으로 생성
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		return err
+	}
+
+	// 4. 파일로 저장 (파일 권한 0600: 소유자만 읽기/쓰기 — 민감 정보 보호)
+	err = os.WriteFile(path, jsonData, 0600)
 	if err != nil {
 		return err
 	}

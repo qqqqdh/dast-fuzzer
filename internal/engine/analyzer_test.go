@@ -1,6 +1,9 @@
 package engine
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestAnalyzeResult(t *testing.T) {
 	baseline := 100
@@ -42,7 +45,24 @@ func TestAnalyzeResult(t *testing.T) {
 		},
 		{
 			name:     "요청 실패는 취약점 아님",
-			res:      FuzzResult{Err: "timeout"},
+			res:      FuzzResult{Err: "connection refused"},
+			wantVuln: false,
+		},
+		{
+			name:     "타임아웃 에러 시 Time-based SQLi 탐지",
+			res:      FuzzResult{Err: "context deadline exceeded"},
+			wantVuln: true,
+			wantType: "Time-based (Sleep Delay)",
+		},
+		{
+			name:     "4초 이상 시간 지연 시 Time-based SQLi 탐지",
+			res:      FuzzResult{StatusCode: 200, ResponseTime: 4 * time.Second},
+			wantVuln: true,
+			wantType: "Time-based (Sleep Delay)",
+		},
+		{
+			name:     "404 에러로 길이 이상 발생 시 Boolean-based 탐지하지 않음",
+			res:      FuzzResult{StatusCode: 404, Body: "not found", BodyLength: 500},
 			wantVuln: false,
 		},
 	}

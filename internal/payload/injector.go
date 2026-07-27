@@ -2,6 +2,7 @@ package payload
 
 import (
 	"bufio"
+	"encoding/json"
 	"net/url"
 	"os"
 	"strings"
@@ -10,6 +11,8 @@ import (
 // FuzzKeyword는 POST/PUT 바디에서 페이로드로 치환될 자리표시자입니다.
 const FuzzKeyword = "FUZZ"
 
+// LoadPayloads는 지정한 경로에서 페이로드 텍스트를 한 줄씩 읽어옵니다.
+// 주석(#, //로 시작) 또는 공백 줄은 스킵합니다.
 func LoadPayloads(filepath string) ([]string, error) {
 	file, err := os.Open(filepath)
 	if err != nil {
@@ -21,9 +24,12 @@ func LoadPayloads(filepath string) ([]string, error) {
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		text := scanner.Text()
-		if text != "" {
-			payloads = append(payloads, text)
+		trimmed := strings.TrimSpace(text)
+		// 주석 라인 및 공백 라인 필터링
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
+			continue
 		}
+		payloads = append(payloads, text)
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -51,9 +57,27 @@ func InjectQueryParam(targetURL string, paramName string, payload string) (strin
 	return u.String(), nil
 }
 
+// EscapeJSONString은 문자열을 JSON 데이터 내부에 삽입할 수 있도록 이스케이프 처리합니다.
+func EscapeJSONString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return s
+	}
+	// json.Marshal이 문자열의 양 끝에 붙인 큰따옴표(")를 제거하여 리턴
+	return string(b[1 : len(b)-1])
+}
+
 // InjectBody는 바디 템플릿의 FUZZ 키워드를 페이로드로 치환합니다.
 // 템플릿에 FUZZ가 없으면 원본 바디를 그대로 반환합니다.
+// 바디 템플릿이 JSON 구조(예: { ... } 또는 [ ... ])일 경우 페이로드를 자동으로 JSON-safe하게 이스케이프 처리합니다.
 func InjectBody(bodyTemplate, payload string) string {
+	trimmedTemplate := strings.TrimSpace(bodyTemplate)
+	isJSON := (strings.HasPrefix(trimmedTemplate, "{") && strings.HasSuffix(trimmedTemplate, "}")) ||
+		(strings.HasPrefix(trimmedTemplate, "[") && strings.HasSuffix(trimmedTemplate, "]"))
+
+	if isJSON {
+		return strings.ReplaceAll(bodyTemplate, FuzzKeyword, EscapeJSONString(payload))
+	}
 	return strings.ReplaceAll(bodyTemplate, FuzzKeyword, payload)
 }
 

@@ -48,7 +48,7 @@ func parseHeaders(raw []string) (map[string]string, error) {
 }
 
 // validateTargetURL checks that the target URL uses http/https and is not a blocked host.
-func validateTargetURL(rawURL, allowedHost string) error {
+func validateTargetURL(rawURL, allowedHost string, allowPrivate bool) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("URL 파싱 실패: %w", err)
@@ -61,16 +61,33 @@ func validateTargetURL(rawURL, allowedHost string) error {
 
 	host := u.Hostname()
 
-	// 내부망 / 메타데이터 서버 차단
-	blockedHosts := []string{"169.254.169.254", "metadata.google.internal"}
-	for _, blocked := range blockedHosts {
-		if host == blocked {
-			return fmt.Errorf("차단된 호스트: %q", host)
+	if !allowPrivate {
+		// allow-host 예외 검사
+		var isAllowed bool
+		if allowedHost != "" {
+			cleanedAllowedHost := strings.Split(allowedHost, ":")[0]
+			if strings.EqualFold(host, cleanedAllowedHost) {
+				isAllowed = true
+			}
 		}
-	}
 
-	if allowedHost != "" && host != allowedHost {
-		return fmt.Errorf("허용되지 않은 호스트: %q (허용된 호스트: %q)", host, allowedHost)
+		if !isAllowed {
+			// 메타데이터 서버 및 루프백 차단
+			blockedHosts := []string{
+				"169.254.169.254",
+				"metadata.google.internal",
+				"localhost",
+				"127.0.0.1",
+				"0.0.0.0",
+				"[::1]",
+				"::1",
+			}
+			for _, blocked := range blockedHosts {
+				if strings.EqualFold(host, blocked) {
+					return fmt.Errorf("차단된 내부망/루프백 호스트: %q (-allow-private 플래그나 적절한 -allow-host 설정을 사용하세요)", host)
+				}
+			}
+		}
 	}
 
 	return nil
@@ -78,17 +95,31 @@ func validateTargetURL(rawURL, allowedHost string) error {
 
 // sanitizeOutPath prevents path traversal in the report output path.
 func sanitizeOutPath(outPath string) (string, error) {
-	clean := filepath.Clean(outPath)
-
-	if filepath.IsAbs(clean) {
-		return clean, nil
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("현재 작업 디렉토리 조회 실패: %w", err)
+	}
+	cwdAbs, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", fmt.Errorf("현재 작업 디렉토리 절대경로 변환 실패: %w", err)
 	}
 
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("경로 트래버설 감지: %q", outPath)
+	targetAbs, err := filepath.Abs(outPath)
+	if err != nil {
+		return "", fmt.Errorf("출력 경로 절대경로 변환 실패: %w", err)
 	}
 
-	return clean, nil
+	// 상대 경로 해석을 통해 작업 디렉토리 하위로 가둬둡니다.
+	rel, err := filepath.Rel(cwdAbs, targetAbs)
+	if err != nil {
+		return "", fmt.Errorf("상대 경로 분석 실패: %w", err)
+	}
+
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("경로 트래버설 감지: %q (작업 디렉토리 외부 출력 제한)", outPath)
+	}
+
+	return targetAbs, nil
 }
 
 func measureBaseline(ctx context.Context, targetURL, method, body string, fc *client.FuzzClient, headers map[string]string) (int, error) {
@@ -133,6 +164,7 @@ func main() {
 	outFile := flag.String("out", "scan_report.json", "결과를 저장할 JSON 파일 경로")
 	allowedHost := flag.String("allow-host", "", "허용할 호스트명 (예: example.com). 미지정 시 모든 호스트 허용")
 	insecure := flag.Bool("insecure", false, "TLS 인증서 검증 건너뜀 (자체 서명 인증서 테스트용, 주의 필요)")
+	allowPrivate := flag.Bool("allow-private", false, "루프백/사설망 대역 IP로의 요청을 허용 (보안 위험)")
 
 	var headerList headerFlags
 	flag.Var(&headerList, "H", "커스텀 HTTP 헤더 (여러 번 사용 가능, 예: 'Authorization: Bearer <token>')")
@@ -149,7 +181,7 @@ func main() {
 	}
 
 	// 4. URL scope validation
-	if err := validateTargetURL(*targetURL, *allowedHost); err != nil {
+	if err := validateTargetURL(*targetURL, *allowedHost, *allowPrivate); err != nil {
 		log.Fatalf("[ERROR] URL 검증 실패: %v", err)
 	}
 
@@ -199,7 +231,7 @@ func main() {
 	fmt.Printf("[OK] 총 %d개의 페이로드 장전 완료.\n\n", len(payloads))
 
 	// 8. Init client + graceful shutdown context (Ctrl+C, SIGTERM)
-	fc := client.NewFuzzClient(*tps, *timeout, *insecure)
+	fc := client.NewFuzzClient(*tps, *timeout, *insecure, *allowPrivate, *allowedHost)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

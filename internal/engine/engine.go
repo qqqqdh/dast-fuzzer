@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"dast-fuzzer/internal/client"
 	"dast-fuzzer/internal/payload"
@@ -34,12 +35,13 @@ type FuzzJob struct {
 }
 
 type FuzzResult struct {
-	Payload     string
-	InjectedURL string
-	StatusCode  int
-	BodyLength  int
-	Body        string
-	Err         string // 요청 실패 시 에러 메시지 (성공 시 빈 문자열)
+	Payload      string
+	InjectedURL  string
+	StatusCode   int
+	BodyLength   int
+	Body         string
+	Err          string        // 요청 실패 시 에러 메시지 (성공 시 빈 문자열)
+	ResponseTime time.Duration // 요청 시작부터 완료까지 소요된 시간
 }
 
 // IsError는 결과가 요청 실패인지 여부를 반환합니다.
@@ -64,22 +66,30 @@ func worker(ctx context.Context, fc *client.FuzzClient, jobs <-chan FuzzJob, res
 			req.Header.Set(k, v)
 		}
 
+		reqStartTime := time.Now()
 		resp, err := fc.DoRequest(ctx, req)
 		if err != nil {
 			// 리다이렉트 차단·타임아웃·연결오류 등을 삼키지 않고 결과로 남깁니다.
-			results <- FuzzResult{Payload: job.Payload, InjectedURL: job.URL, Err: err.Error()}
+			results <- FuzzResult{
+				Payload:      job.Payload,
+				InjectedURL:  job.URL,
+				Err:          err.Error(),
+				ResponseTime: time.Since(reqStartTime),
+			}
 			continue
 		}
 
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
 		resp.Body.Close()
+		reqDuration := time.Since(reqStartTime)
 
 		results <- FuzzResult{
-			Payload:     job.Payload,
-			InjectedURL: job.URL,
-			StatusCode:  resp.StatusCode,
-			BodyLength:  len(body),
-			Body:        string(body),
+			Payload:      job.Payload,
+			InjectedURL:  job.URL,
+			StatusCode:   resp.StatusCode,
+			BodyLength:   len(body),
+			Body:         string(body),
+			ResponseTime: reqDuration,
 		}
 	}
 }

@@ -1,8 +1,9 @@
-# 🕸️ DAST Lite Fuzzer
+# DAST Lite Fuzzer
 
-**DAST Lite Fuzzer**는 Go의 동시성(Concurrency)을 활용해 웹 애플리케이션의 SQL 인젝션 취약점을 자동 진단하는 병렬 웹 취약점 스캐너입니다.
+웹 애플리케이션의 SQL 인젝션 진단을 다루는 Go 기반 교육용 프로젝트입니다.
 
-단순히 페이로드를 전송하는 데 그치지 않고 **동적 Baseline 측정**, **응답 길이 이상(Length Anomaly) 분석**, **DB 에러 시그니처 매칭** 및 **시간 지연(Time-based) 분석**을 통해 Error-based / Boolean-based / Time-based SQL 인젝션을 탐지합니다.
+> **사용 범위**  
+> 소유하거나 명시적으로 테스트를 허가받은 격리 환경에서만 사용하세요. 결과를 공유하기 전에 요청에 포함된 인증 정보와 개인정보를 제거하세요.
 
 ## 🚀 핵심 기능 (Features)
 
